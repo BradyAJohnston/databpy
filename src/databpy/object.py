@@ -1647,14 +1647,65 @@ def create_mesh_object(
         If edge or face indices aren't integers.
     """
 
-    arrays = _mesh_arrays(vertices, edges, faces)
-    mesh = bpy.data.meshes.new(name)
-    _fill_mesh(mesh, *arrays)
-    obj = bpy.data.objects.new(name, mesh)
+    obj = bpy.data.objects.new(name, create_mesh(vertices, edges, faces, name))
     if collection is None:
         collection = create_collection("Collection")
     collection.objects.link(obj)
     return obj
+
+
+def create_mesh(
+    vertices: npt.ArrayLike | None = None,
+    edges: npt.ArrayLike | None = None,
+    faces: npt.ArrayLike | None = None,
+    name: str = "Mesh",
+) -> bpy.types.Mesh:
+    """
+    Create a new mesh data-block, without an object.
+
+    Use it to build geometry for an object that already exists, as
+    `obj.data = create_mesh(...)`, or to fill a mesh before deciding which object it
+    belongs to. `create_mesh_object` creates the mesh with an object.
+
+    Parameters
+    ----------
+    vertices : np.ndarray, optional
+        The vertices as a numpy array with shape (N, 3). Defaults to None.
+    edges : np.ndarray, optional
+        Vertex indices of each edge, with shape (M, 2). Defaults to None.
+    faces : np.ndarray, optional
+        Vertex indices of each face. Faces with different numbers of vertices can be
+        given as a list of lists. Defaults to None.
+    name : str, optional
+        The name of the mesh. Defaults to 'Mesh'.
+
+    Returns
+    -------
+    bpy.types.Mesh
+        The created mesh.
+
+    Raises
+    ------
+    ValueError
+        If `vertices` doesn't have the shape (N, 3), an edge doesn't have exactly 2
+        vertex indices, or an index is outside of the vertices.
+    TypeError
+        If edge or face indices aren't integers.
+
+    Examples
+    --------
+    ```python
+    import numpy as np
+    import databpy as db
+
+    mesh = db.create_mesh(np.random.rand(4, 3), edges=[[0, 1], [1, 2], [2, 3]])
+    db.store_named_attribute(mesh, db.float32(np.linspace(0, 1, 4)), "weight")
+    ```
+    """
+    arrays = _mesh_arrays(vertices, edges, faces)
+    mesh = bpy.data.meshes.new(name)
+    _fill_mesh(mesh, *arrays)
+    return mesh
 
 
 def create_curves_object(
@@ -1704,34 +1755,81 @@ def create_curves_object(
     curves_obj = create_curves_object(positions, [3, 4])
     ```
     """
-    if (positions is None) != (curve_sizes is None):
-        raise ValueError(
-            "`positions` and `curve_sizes` must be given together, or both be None"
-        )
-
-    curves_data = bpy.data.hair_curves.new(name)
-    obj = bpy.data.objects.new(name, curves_data)
-
+    obj = bpy.data.objects.new(name, create_curves(positions, curve_sizes, name))
     if collection is None:
         collection = create_collection("Collection")
     collection.objects.link(obj)
-
-    # If positions and curve_sizes are provided, add the curves
-    if positions is not None and curve_sizes is not None:
-        positions = np.asarray(positions)
-        curve_sizes = np.asarray(curve_sizes, dtype=int)
-
-        total_points = np.sum(curve_sizes)
-        if len(positions) != total_points:
-            raise ValueError(
-                f"Total points in curve_sizes ({total_points}) must equal "
-                f"number of positions ({len(positions)})"
-            )
-
-        curves_data.add_curves(curve_sizes.tolist())
-        attr.store_named_attribute(obj, positions, "position")
-
     return obj
+
+
+def create_curves(
+    positions: npt.ArrayLike | None = None,
+    curve_sizes: list[int] | npt.ArrayLike | None = None,
+    name: str = "Curves",
+) -> bpy.types.Curves:
+    """
+    Create a new Curves data-block (the hair curves type), without an object.
+
+    Use it to build geometry for an object that already exists, as
+    `obj.data = create_curves(...)`. `create_curves_object` creates the curves with
+    an object.
+
+    Parameters
+    ----------
+    positions : np.ndarray, optional
+        The control point positions as a numpy array with shape (N, 3).
+        If None, creates empty curves. Defaults to None.
+    curve_sizes : list[int] | np.ndarray, optional
+        Number of points in each curve. For example, [4, 5, 6] creates
+        3 curves with 4, 5, and 6 control points respectively.
+        Total must equal len(positions). If None, creates empty curves.
+        Defaults to None.
+    name : str, optional
+        The name of the curves data-block. Defaults to 'Curves'.
+
+    Returns
+    -------
+    bpy.types.Curves
+        The created curves.
+
+    Raises
+    ------
+    ValueError
+        If only one of positions and curve_sizes is given, or their lengths don't
+        match.
+
+    Examples
+    --------
+    ```python
+    import numpy as np
+    import databpy as db
+
+    curves = db.create_curves(np.random.rand(7, 3), [3, 4])
+    db.store_named_attribute(curves, db.float32([1.0, 2.0]), "w", domain="CURVE")
+    ```
+    """
+    if positions is None or curve_sizes is None:
+        if (positions is None) != (curve_sizes is None):
+            raise ValueError(
+                "`positions` and `curve_sizes` must be given together, or both be None"
+            )
+        return bpy.data.hair_curves.new(name)
+
+    positions = np.asarray(positions)
+    sizes = np.asarray(curve_sizes, dtype=int)
+    total_points = np.sum(sizes)
+    if len(positions) != total_points:
+        raise ValueError(
+            f"Total points in curve_sizes ({total_points}) must equal "
+            f"number of positions ({len(positions)})"
+        )
+
+    curves = bpy.data.hair_curves.new(name)
+    # adding no curves crashes Blender, so empty curves are left as they are created
+    if len(sizes):
+        curves.add_curves(sizes.tolist())
+        attr.store_named_attribute(curves, positions, "position")
+    return curves
 
 
 def create_pointcloud_object(
@@ -1770,19 +1868,41 @@ def create_pointcloud_object(
     print(len(pc_obj.data.points))  # 100
     ```
     """
-    pointcloud = bpy.data.pointclouds.new(name)
-    obj = bpy.data.objects.new(name, pointcloud)
-
+    obj = bpy.data.objects.new(name, create_pointcloud(positions, name))
     if collection is None:
         collection = create_collection("Collection")
     collection.objects.link(obj)
+    return obj
 
+
+def create_pointcloud(
+    positions: npt.ArrayLike | None = None, name: str = "PointCloud"
+) -> bpy.types.PointCloud:
+    """
+    Create a new point cloud data-block, without an object.
+
+    `create_pointcloud_object` creates the point cloud with an object.
+
+    Parameters
+    ----------
+    positions : np.ndarray, optional
+        The point positions as a numpy array with shape (N, 3).
+        If None, creates an empty point cloud. Defaults to None.
+    name : str, optional
+        The name of the point cloud. Defaults to 'PointCloud'.
+
+    Returns
+    -------
+    bpy.types.PointCloud
+        The created point cloud.
+    """
+    pointcloud = bpy.data.pointclouds.new(name)
     if positions is not None:
         positions = np.asarray(positions)
         pointcloud.resize(len(positions))
-        attr.store_named_attribute(obj, positions, "position")
-
-    return obj
+        if len(positions):
+            attr.store_named_attribute(pointcloud, positions, "position")
+    return pointcloud
 
 
 def _check_grease_pencil_layer(
