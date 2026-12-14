@@ -7,6 +7,11 @@ toc: true
 
 ### Added
 
+- `store_named_attribute()`, `named_attribute()`, `remove_named_attribute()`,
+  `list_attributes()` and `AttributeArray` take a mesh, curves, point cloud or grease
+  pencil data-block wherever they take an object, and arrays read from one write
+  back to it. `evaluate=True` raises a `TypeError` for a data-block, as modifiers
+  belong to objects.
 - Grease pencil objects are supported for attributes. A grease pencil object only
   holds attributes on its `LAYER` domain, as its points and strokes are on the
   drawings of each layer. New attributes on them need `domain="LAYER"`, rather than

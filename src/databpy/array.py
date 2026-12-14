@@ -8,6 +8,7 @@ import numpy.typing as npt
 from .addon import find_by_session_uid, session_token
 from .attribute import (
     Attribute,
+    AttributeDataBlock,
     AttributeDomains,
     AttributeNotFoundError,
     AttributeTypes,
@@ -23,22 +24,40 @@ from .attribute import (
 )
 from .errors import LinkedObjectError
 
+# the `bpy.data` collection holding each type of ID an AttributeArray can be read from
+_ID_COLLECTIONS: dict[type, str] = {
+    bpy.types.Object: "objects",
+    bpy.types.Mesh: "meshes",
+    bpy.types.Curves: "hair_curves",
+    bpy.types.PointCloud: "pointclouds",
+    bpy.types.GreasePencil: "grease_pencils",
+}
+
+
+def _id_collection(owner: bpy.types.ID) -> str:
+    for id_type, collection in _ID_COLLECTIONS.items():
+        if isinstance(owner, id_type):
+            return collection
+    raise TypeError(f"Can't link an AttributeArray to a {type(owner).__name__}")
+
 
 class _AttributeLink:
     """Session-stable link from an AttributeArray to the attribute it was read from.
 
-    The object is tracked by its `session_uid` rather than a direct reference, which
-    can become invalid when Blender reallocates or renames the object.
+    The object (or data-block, for arrays read from one directly) is tracked by its
+    `session_uid` rather than a direct reference, which can become invalid when
+    Blender reallocates or renames it.
     """
 
     def __init__(
         self,
-        obj: bpy.types.Object,
+        obj: "bpy.types.Object | bpy.types.ID",
         attribute: Attribute,
         drawing: _DrawingKey | None = None,
     ):
         self.object_name: str = obj.name
         self.session_uid: int = obj.session_uid
+        self.collection: str = _id_collection(obj)
         self.session_token: str = session_token()
         self.name: str = attribute.name
         self.atype: AttributeTypes = attribute.atype
@@ -50,15 +69,17 @@ class _AttributeLink:
         self.drawing = drawing
 
     def resolve(self) -> bpy.types.Object:
+        """The object, or the data-block for an array read from one directly."""
         if self.session_token != session_token():
             raise LinkedObjectError(
                 f"AttributeArray '{self.name}' was read from '{self.object_name}' before "
                 "a file was loaded, and can no longer be synced to Blender."
             )
-        obj = find_by_session_uid(self.session_uid, self.object_name)
+        obj = find_by_session_uid(self.session_uid, self.object_name, self.collection)
         if obj is None:
+            kind = "object" if self.collection == "objects" else "data-block"
             raise LinkedObjectError(
-                f"The object '{self.object_name}' for AttributeArray '{self.name}' has "
+                f"The {kind} '{self.object_name}' for AttributeArray '{self.name}' has "
                 "been removed."
             )
         self.object_name = obj.name
@@ -221,13 +242,16 @@ class AttributeArray[ShapeT: tuple[Any, ...], DTypeT: np.dtype[Any]](
         """Convert values stored in Blender to the values of this array type."""
         return values
 
-    def __new__(cls, obj: bpy.types.Object, name: str) -> "AttributeArray[Any, Any]":
+    def __new__(
+        cls, obj: "bpy.types.Object | AttributeDataBlock", name: str
+    ) -> "AttributeArray[Any, Any]":
         """Create a new AttributeArray that wraps a Blender attribute.
 
         Parameters
         ----------
-        obj : bpy.types.Object
-            The Blender object containing the attribute.
+        obj : bpy.types.Object or data-block
+            The Blender object containing the attribute, or a mesh, curves, point
+            cloud or grease pencil data-block.
         name : str
             The name of the attribute to wrap.
 
@@ -249,7 +273,7 @@ class AttributeArray[ShapeT: tuple[Any, ...], DTypeT: np.dtype[Any]](
 
     @staticmethod
     def _read(
-        obj: bpy.types.Object | None,
+        obj: bpy.types.ID | None,
         owner: Any,
         name: str,
         where: str,
@@ -272,7 +296,8 @@ class AttributeArray[ShapeT: tuple[Any, ...], DTypeT: np.dtype[Any]](
 
     @property
     def _blender_object(self) -> bpy.types.Object | None:
-        """The linked Blender object, or None for detached copies."""
+        """The linked Blender object (or data-block, for arrays read from one
+        directly), or None for detached copies."""
         return None if self._link is None else self._link.resolve()
 
     def __array_finalize__(self, obj):
@@ -523,11 +548,18 @@ class AttributeArray[ShapeT: tuple[Any, ...], DTypeT: np.dtype[Any]](
         obj_name = obj_type = "Unknown"
         try:
             obj = link.resolve()
-            obj_name = obj.name
-            if obj.data is not None:
-                obj_type = obj.data.name
+            if not isinstance(obj, bpy.types.Object):
+                # read from a data-block directly, which has no object
+                obj_name, obj_type = "None", obj.name
+            else:
+                obj_name = obj.name
+                if obj.data is not None:
+                    obj_type = obj.data.name
         except LinkedObjectError:
-            obj_name = link.object_name
+            if link.collection == "objects":
+                obj_name = link.object_name
+            else:
+                obj_name, obj_type = "None", link.object_name
         return link.name, link.domain.name, str(link.atype.value), obj_name, obj_type
 
     def __str__(self):

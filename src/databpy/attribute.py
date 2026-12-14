@@ -97,8 +97,15 @@ class AttributeNotFoundError(NamedAttributeError, KeyError):
     """
 
 
-def _attribute_data(obj: Object) -> AttributeDataBlock:
-    """Return the object's data-block, checked to be a type that holds attributes."""
+_COMPATIBLE_TYPES = tuple(COMPATIBLE_TYPES)
+
+
+def _attribute_data(obj: "Object | AttributeDataBlock") -> AttributeDataBlock:
+    """Return the data-block holding the attributes: `obj` itself when it is a
+    data-block, otherwise the object's data, checked to be a type that holds
+    attributes."""
+    if isinstance(obj, _COMPATIBLE_TYPES):
+        return obj
     data = obj.data
     if not isinstance(data, tuple(COMPATIBLE_TYPES)):
         raise TypeError(
@@ -151,10 +158,32 @@ class _DrawingKey:
         return f"layer '{self.layer}' at frame {self.frame}"
 
 
-def _check_obj_attributes(obj: Object) -> None:
+def _check_obj_attributes(obj: "Object | AttributeDataBlock") -> None:
+    if isinstance(obj, _COMPATIBLE_TYPES):
+        return
     if not isinstance(obj, bpy.types.Object):
-        raise TypeError(f"Object must be a bpy.types.Object, not {type(obj)}")
+        raise TypeError(
+            "Object must be a bpy.types.Object, or a mesh, curves, point cloud or "
+            f"grease pencil data-block, not {type(obj)}"
+        )
     _attribute_data(obj)
+
+
+def _as_evaluable(obj: "Object | AttributeDataBlock") -> Object:
+    """Return `obj` if it is an object, which can be evaluated, otherwise raise."""
+    if not isinstance(obj, bpy.types.Object):
+        raise TypeError(
+            "Only objects can be evaluated, as modifiers belong to objects, not to "
+            f"their data. Got the {type(obj).__name__} '{obj.name}'."
+        )
+    return obj
+
+
+def _owner_description(obj: "Object | AttributeDataBlock") -> str:
+    """How errors refer to `obj`: 'the object', or the data-block by type and name."""
+    if isinstance(obj, bpy.types.Object):
+        return "the object"
+    return f"the {type(obj).__name__} '{obj.name}'"
 
 
 # the FLOAT4 attribute type was added in Blender 5.2
@@ -196,17 +225,21 @@ def _as_typed_attribute(attribute: bpy.types.Attribute) -> PossibleAttributeType
 
 
 def list_attributes(
-    obj: Object, evaluate: bool = False, drop_hidden: bool = False
+    obj: "Object | AttributeDataBlock",
+    evaluate: bool = False,
+    drop_hidden: bool = False,
 ) -> list[str]:
     """
     List the names of the attributes on an object, sorted alphabetically.
 
     Parameters
     ----------
-    obj : bpy.types.Object
-        The Blender object, with mesh, curves, point cloud or grease pencil data.
+    obj : bpy.types.Object or data-block
+        The Blender object, with mesh, curves, point cloud or grease pencil data, or
+        such a data-block itself.
     evaluate : bool, optional
         Whether to list the attributes after evaluating modifiers, by default False.
+        Only objects can be evaluated.
     drop_hidden : bool, optional
         Whether to leave out hidden attributes, whose names start with `.`, by
         default False.
@@ -219,10 +252,13 @@ def list_attributes(
     Raises
     ------
     TypeError
-        If the object's data isn't a mesh, curves, point cloud or grease pencil.
+        If the object's data isn't a mesh, curves, point cloud or grease pencil, or
+        `evaluate` is True for a data-block.
     """
     if evaluate:
-        strings = list(_attribute_data(evaluate_object(obj)).attributes.keys())
+        strings = list(
+            _attribute_data(evaluate_object(_as_evaluable(obj))).attributes.keys()
+        )
     else:
         strings = list(_attribute_data(obj).attributes.keys())
 
@@ -1075,7 +1111,7 @@ def _write_data(
 
 
 def store_named_attribute(
-    obj: bpy.types.Object,
+    obj: "bpy.types.Object | AttributeDataBlock",
     data: npt.ArrayLike,
     name: str,
     atype: AttributeTypeNames | AttributeTypes | None = None,
@@ -1087,8 +1123,9 @@ def store_named_attribute(
 
     Parameters
     ----------
-    obj : bpy.types.Object
-        The Blender object, with mesh, curves, point cloud or grease pencil data.
+    obj : bpy.types.Object or data-block
+        The Blender object, with mesh, curves, point cloud or grease pencil data, or
+        such a data-block itself, as `bpy.data.meshes["Mesh"]`.
     data : npt.ArrayLike
         The attribute data, as a numpy array or anything convertible to one, with one
         value per element of the domain. A single value is stored for every element
@@ -1147,9 +1184,9 @@ def store_named_attribute(
     ```
     """
 
-    obj_data = obj.data
+    obj_data = obj if isinstance(obj, _COMPATIBLE_TYPES) else obj.data
 
-    if not isinstance(obj_data, tuple(COMPATIBLE_TYPES)):
+    if not isinstance(obj_data, _COMPATIBLE_TYPES):
         raise NamedAttributeError(
             "Object must be a mesh, curves, point cloud or grease pencil to store "
             f"attributes, not {type(obj_data)}"
@@ -1309,6 +1346,7 @@ def evaluate_object(
     """
     if context is None:
         context = bpy.context
+    obj = _as_evaluable(obj)
     _check_obj_attributes(obj)
     obj.update_tag()
     return obj.evaluated_get(context.evaluated_depsgraph_get())
@@ -1316,7 +1354,7 @@ def evaluate_object(
 
 @overload
 def named_attribute(
-    obj: bpy.types.Object,
+    obj: "bpy.types.Object | AttributeDataBlock",
     name: str = "position",
     evaluate: bool = False,
     *,
@@ -1324,14 +1362,14 @@ def named_attribute(
 ) -> np.ndarray: ...
 @overload
 def named_attribute[T: AttributeArray](
-    obj: bpy.types.Object,
+    obj: "bpy.types.Object | AttributeDataBlock",
     name: str = "position",
     evaluate: bool = False,
     *,
     atype: type[T],
 ) -> T: ...
 def named_attribute(
-    obj: bpy.types.Object,
+    obj: "bpy.types.Object | AttributeDataBlock",
     name: str = "position",
     evaluate: bool = False,
     *,
@@ -1342,12 +1380,14 @@ def named_attribute(
 
     Parameters
     ----------
-    obj : bpy.types.Object
-        The Blender object.
+    obj : bpy.types.Object or data-block
+        The Blender object, or a mesh, curves, point cloud or grease pencil
+        data-block.
     name : str, optional
         The name of the attribute, by default 'position'.
     evaluate : bool, optional
-        Whether to evaluate modifiers before reading, by default False.
+        Whether to evaluate modifiers before reading, by default False. Only objects
+        can be evaluated.
     atype : type[AttributeArray] or None, optional
         The typed array class the attribute is expected to be, such as `vec3`. The
         values are returned as that class, which type checkers also see.
@@ -1364,8 +1404,8 @@ def named_attribute(
     NamedAttributeError
         If the attribute's type doesn't match `atype`.
     TypeError
-        If `obj` isn't an object, or its data isn't a mesh, curves, point cloud or
-        grease pencil.
+        If `obj` isn't an object or data-block, its data isn't a mesh, curves, point
+        cloud or grease pencil, or `evaluate` is True for a data-block.
 
     Examples
     --------
@@ -1383,13 +1423,14 @@ def named_attribute(
     _check_obj_attributes(obj)
 
     if evaluate:
-        obj = evaluate_object(obj)
+        obj = evaluate_object(_as_evaluable(obj))
 
     try:
         attr = Attribute(_attribute_data(obj).attributes[name])
     except KeyError:
         raise AttributeNotFoundError(
-            f"The selected attribute '{name}' does not exist on the object. "
+            f"The selected attribute '{name}' does not exist on "
+            f"{_owner_description(obj)}. "
             f"Available attributes: {list_attributes(obj, evaluate=evaluate)}"
         ) from None
 
@@ -1421,14 +1462,17 @@ def _check_array_type(
         )
 
 
-def remove_named_attribute(obj: bpy.types.Object, name: str) -> None:
+def remove_named_attribute(
+    obj: "bpy.types.Object | AttributeDataBlock", name: str
+) -> None:
     """
     Remove a named attribute from an object.
 
     Parameters
     ----------
-    obj : bpy.types.Object
-        The Blender object.
+    obj : bpy.types.Object or data-block
+        The Blender object, or a mesh, curves, point cloud or grease pencil
+        data-block.
     name : str
         Name of the attribute to remove.
 
@@ -1437,8 +1481,8 @@ def remove_named_attribute(obj: bpy.types.Object, name: str) -> None:
     AttributeNotFoundError
         If the named attribute does not exist on the object.
     TypeError
-        If `obj` isn't an object, or its data isn't a mesh, curves, point cloud or
-        grease pencil.
+        If `obj` isn't an object or data-block, or its data isn't a mesh, curves,
+        point cloud or grease pencil.
     NamedAttributeError
         If the attribute is required by Blender (e.g. `position`) and can't be removed.
 
@@ -1458,7 +1502,7 @@ def remove_named_attribute(obj: bpy.types.Object, name: str) -> None:
     ```
     """
     _check_obj_attributes(obj)
-    _remove_attribute(_attribute_data(obj), name, "the object")
+    _remove_attribute(_attribute_data(obj), name, _owner_description(obj))
 
 
 def _remove_attribute(owner, name: str, description: str) -> None:
