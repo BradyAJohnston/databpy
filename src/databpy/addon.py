@@ -28,15 +28,20 @@ def session_token() -> str:
 
 
 def find_by_session_uid(
-    session_uid: int, name_hint: str = ""
+    session_uid: int, name_hint: str = "", collection: str = "objects"
 ) -> bpy.types.Object | None:
-    """Find an object by its `session_uid`, checking `name_hint` first as a fast path."""
-    obj = bpy.data.objects.get(name_hint)
-    if obj is not None and obj.session_uid == session_uid:
-        return obj
-    for obj in bpy.data.objects:
-        if obj.session_uid == session_uid:
-            return obj
+    """Find an object by its `session_uid`, checking `name_hint` first as a fast path.
+
+    `collection` names the `bpy.data` collection to search, such as `"meshes"` to find
+    a mesh data-block instead of an object.
+    """
+    ids = getattr(bpy.data, collection)
+    found = ids.get(name_hint)
+    if found is not None and found.session_uid == session_uid:
+        return found
+    for found in ids:
+        if found.session_uid == session_uid:
+            return found
     return None
 
 
