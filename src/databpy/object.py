@@ -1,7 +1,7 @@
 import itertools
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import cast, overload
+from typing import Any, cast, overload
 from uuid import uuid1
 
 import bpy
@@ -19,6 +19,8 @@ from .addon import (
 )
 from .array import AttributeArray, _as_converted
 from .attribute import (
+    COMPATIBLE_TYPES,
+    AttributeDataBlock,
     AttributeDomains,
     AttributeTypeNames,
     AttributeTypes,
@@ -347,9 +349,7 @@ class AttributeDomainView:
     ```
     """
 
-    def __init__(
-        self, bob: "BlenderObjectAttribute | Drawing", domain: AttributeDomains
-    ):
+    def __init__(self, bob: "_AttributeAccess | Drawing", domain: AttributeDomains):
         self._bob = bob
         self.domain = domain
 
@@ -702,28 +702,25 @@ class Drawings(Mapping[str, Drawing]):
         return f"<Drawings of layers {list(self)}>"
 
 
-class BlenderObjectAttribute(BlenderObjectBase):
+class _AttributeAccess:
     """
-    Minimal base class for Blender objects with attribute access.
+    Attribute access shared by `BlenderObjectAttribute`, which reads and writes the
+    attributes of an object's data, and `Geometry`, which wraps a data-block itself.
 
-    This class provides core functionality for storing and accessing named attributes
-    on Blender objects.
-
-    It is intended for use with Mesh, PointCloud, Curves and GreasePencil type objects
-    for easier and "numpy-like" attribute access. Grease pencil objects only hold
-    attributes on their LAYER domain.
-
-    It can be inherited by other classes for easier attribute management on objects.
-
-    Attributes
-    ----------
-    position : AttributeArray
-        Position attribute of the object's vertices/points.
-    data : bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud | bpy.types.GreasePencil
-        The data block associated with this object.
-    attributes
-        The attributes collection of the object's data-block.
+    Subclasses give the `data` data-block, and the `_attribute_owner` that
+    attributes are read from and written to: the object, or the data-block.
     """
+
+    def _attribute_owner(self) -> "Object | AttributeDataBlock":
+        raise NotImplementedError
+
+    @property
+    def data(self) -> Any:
+        raise NotImplementedError
+
+    @property
+    def name(self) -> str:
+        raise NotImplementedError
 
     def store_named_attribute(
         self,
@@ -769,9 +766,9 @@ class BlenderObjectAttribute(BlenderObjectBase):
         AttributeMismatchError
             If the values can't be represented by the attribute's type.
         """
-        self._check_obj()
+        _check_obj_attributes(self._attribute_owner())
         return attr.store_named_attribute(
-            self.object, data=data, name=name, atype=atype, domain=domain
+            self._attribute_owner(), data=data, name=name, atype=atype, domain=domain
         )
 
     def remove_named_attribute(self, name: str) -> None:
@@ -791,8 +788,8 @@ class BlenderObjectAttribute(BlenderObjectBase):
             If the attribute is required by Blender (e.g. `position`) and can't be
             removed.
         """
-        self._check_obj()
-        attr.remove_named_attribute(self.object, name=name)
+        _check_obj_attributes(self._attribute_owner())
+        attr.remove_named_attribute(self._attribute_owner(), name=name)
 
     @overload
     def named_attribute(
@@ -835,22 +832,10 @@ class BlenderObjectAttribute(BlenderObjectBase):
         NamedAttributeError
             If the attribute's type doesn't match `atype`.
         """
-        self._check_obj()
+        _check_obj_attributes(self._attribute_owner())
         return attr.named_attribute(
-            self.object, name=name, evaluate=evaluate, atype=atype
+            self._attribute_owner(), name=name, evaluate=evaluate, atype=atype
         )
-
-    @property
-    def data(self):
-        """
-        Get the data block of the Blender object.
-
-        Returns
-        -------
-        bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud
-            The data-block of the object.
-        """
-        return self.object.data
 
     @property
     def attributes(self):
@@ -882,7 +867,7 @@ class BlenderObjectAttribute(BlenderObjectBase):
         pos[:, 2] = 5.0  # set every Z coordinate to 5.0
         ```
         """
-        return AttributeArray(self.object, "position")
+        return AttributeArray(self._attribute_owner(), "position")
 
     @position.setter
     def position(self, value: np.ndarray) -> None:
@@ -936,25 +921,6 @@ class BlenderObjectAttribute(BlenderObjectBase):
         """
         return AttributeDomainView(self, AttributeDomains.LAYER)
 
-    @property
-    def drawings(self) -> Drawings:
-        """
-        The drawings of a grease pencil object's layers, which hold its points and
-        strokes, by layer name.
-
-        Raises
-        ------
-        TypeError
-            If the object isn't a grease pencil object. Use `GeometrySet.drawings`
-            for grease pencil in its evaluated geometry.
-        """
-        if not isinstance(self.data, bpy.types.GreasePencil):
-            raise TypeError(
-                f"'{self.name}' isn't a grease pencil object. For grease pencil in its "
-                "evaluated geometry, use `db.GeometrySet(obj).drawings`."
-            )
-        return Drawings(lambda: cast(bpy.types.GreasePencil, self.data), self)
-
     def list_attributes(
         self, evaluate: bool = False, drop_hidden: bool = False
     ) -> list[str]:
@@ -974,7 +940,9 @@ class BlenderObjectAttribute(BlenderObjectBase):
         list[str]
             The attribute names.
         """
-        return list_attributes(self.object, evaluate=evaluate, drop_hidden=drop_hidden)
+        return list_attributes(
+            self._attribute_owner(), evaluate=evaluate, drop_hidden=drop_hidden
+        )
 
     def __bool__(self) -> bool:
         # without this, truth tests fall back to `__len__`, which raises for objects
@@ -1063,7 +1031,7 @@ class BlenderObjectAttribute(BlenderObjectBase):
         name, atype = key if isinstance(key, tuple) else (key, None)
         if not isinstance(name, str):
             raise TypeError("Attribute name must be a string")
-        arr = AttributeArray(self.object, name)
+        arr = AttributeArray(self._attribute_owner(), name)
         if atype is not None:
             _check_array_type(name, type(arr).atype, atype)
             if atype._converted:
@@ -1099,6 +1067,64 @@ class BlenderObjectAttribute(BlenderObjectBase):
         # an existing attribute keeps its type and domain
         self.store_named_attribute(data=data, name=name)
 
+
+class BlenderObjectAttribute(BlenderObjectBase, _AttributeAccess):
+    """
+    Minimal base class for Blender objects with attribute access.
+
+    This class provides core functionality for storing and accessing named attributes
+    on Blender objects.
+
+    It is intended for use with Mesh, PointCloud, Curves and GreasePencil type objects
+    for easier and "numpy-like" attribute access. Grease pencil objects only hold
+    attributes on their LAYER domain.
+
+    It can be inherited by other classes for easier attribute management on objects.
+
+    Attributes
+    ----------
+    position : AttributeArray
+        Position attribute of the object's vertices/points.
+    data : bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud | bpy.types.GreasePencil
+        The data block associated with this object.
+    attributes
+        The attributes collection of the object's data-block.
+    """
+
+    def _attribute_owner(self) -> Object:
+        return self.object
+
+    @property
+    def data(self):
+        """
+        Get the data block of the Blender object.
+
+        Returns
+        -------
+        bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud
+            The data-block of the object.
+        """
+        return self.object.data
+
+    @property
+    def drawings(self) -> Drawings:
+        """
+        The drawings of a grease pencil object's layers, which hold its points and
+        strokes, by layer name.
+
+        Raises
+        ------
+        TypeError
+            If the object isn't a grease pencil object. Use `GeometrySet.drawings`
+            for grease pencil in its evaluated geometry.
+        """
+        if not isinstance(self.data, bpy.types.GreasePencil):
+            raise TypeError(
+                f"'{self.name}' isn't a grease pencil object. For grease pencil in its "
+                "evaluated geometry, use `db.GeometrySet(obj).drawings`."
+            )
+        return Drawings(lambda: cast(bpy.types.GreasePencil, self.data), self)
+
     def _check_obj(self) -> None:
         _check_obj_attributes(self.object)
 
@@ -1113,6 +1139,72 @@ class BlenderObjectAttribute(BlenderObjectBase):
             `bpy.data.objects`.
         """
         return evaluate_object(self.object)
+
+
+class Geometry(_AttributeAccess):
+    """
+    Attribute access for a mesh, curves, point cloud or grease pencil data-block,
+    without an object.
+
+    It reads and writes attributes as `BlenderObject` does, through domain views
+    (`geo.point`, `geo.face`, `geo.curve`, ...), `geo["name"]` and `geo.position`,
+    but on the data-block itself. Use it for geometry that has no object yet, such
+    as a mesh from `create_mesh` that is swapped into an existing object later, or
+    for data shared by several objects.
+
+    Arrays read from it write their changes back to the data-block. Modifiers belong
+    to objects, so `evaluate=True` isn't available: use `GeometrySet` for evaluated
+    geometry.
+
+    Parameters
+    ----------
+    data : bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud | bpy.types.GreasePencil
+        The data-block to wrap.
+
+    Raises
+    ------
+    TypeError
+        If `data` isn't a mesh, curves, point cloud or grease pencil data-block.
+
+    Examples
+    --------
+    ```python
+    import numpy as np
+    import databpy as db
+
+    mesh = db.create_mesh(np.random.rand(10, 3), name="Points")
+    geo = db.Geometry(mesh)
+    geo.point["weight"] = db.float32(np.linspace(0, 1, 10))
+    geo.position[:, 2] += 1.0
+
+    obj = db.create_object(name="Existing")
+    obj.data = mesh  # give the geometry to an existing object
+    ```
+    """
+
+    def __init__(self, data: AttributeDataBlock):
+        if not isinstance(data, tuple(COMPATIBLE_TYPES)):
+            raise TypeError(
+                "Geometry wraps a mesh, curves, point cloud or grease pencil "
+                f"data-block, not {type(data).__name__}. Use BlenderObject for objects."
+            )
+        self._data = data
+
+    def _attribute_owner(self) -> AttributeDataBlock:
+        return self._data
+
+    @property
+    def data(self) -> AttributeDataBlock:
+        """The wrapped data-block."""
+        return self._data
+
+    @property
+    def name(self) -> str:
+        """The name of the data-block."""
+        return self._data.name
+
+    def __repr__(self) -> str:
+        return f"<Geometry {type(self._data).__name__} {self._data.name!r}>"
 
 
 class BlenderObject(BlenderObjectAttribute):
@@ -1699,7 +1791,7 @@ def create_mesh(
     import databpy as db
 
     mesh = db.create_mesh(np.random.rand(4, 3), edges=[[0, 1], [1, 2], [2, 3]])
-    db.store_named_attribute(mesh, db.float32(np.linspace(0, 1, 4)), "weight")
+    db.Geometry(mesh).point["weight"] = db.float32(np.linspace(0, 1, 4))
     ```
     """
     arrays = _mesh_arrays(vertices, edges, faces)
@@ -1805,7 +1897,7 @@ def create_curves(
     import databpy as db
 
     curves = db.create_curves(np.random.rand(7, 3), [3, 4])
-    db.store_named_attribute(curves, db.float32([1.0, 2.0]), "w", domain="CURVE")
+    db.Geometry(curves).curve["radius_scale"] = db.float32([1.0, 2.0])
     ```
     """
     if positions is None or curve_sizes is None:

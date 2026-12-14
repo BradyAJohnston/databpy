@@ -14,6 +14,8 @@ toc: true
   belong to objects.
 - `create_mesh()`, `create_curves()` and `create_pointcloud()` create a data-block
   without an object, to swap into an existing object as `obj.data = ...`.
+- `Geometry(data)` gives a mesh, curves, point cloud or grease pencil data-block the
+  domain views, `[]` access and `position` of a `BlenderObject`.
 - Grease pencil objects are supported for attributes. A grease pencil object only
   holds attributes on its `LAYER` domain, as its points and strokes are on the
   drawings of each layer. New attributes on them need `domain="LAYER"`, rather than
