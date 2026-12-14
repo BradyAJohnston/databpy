@@ -1,5 +1,5 @@
 """Attributes of data-blocks without an object: the functional API given a data-block,
-and the `create_mesh` / `create_curves` / `create_pointcloud` constructors."""
+`Geometry`, and the `create_mesh` / `create_curves` / `create_pointcloud` constructors."""
 
 from typing import Any, cast
 
@@ -148,3 +148,92 @@ def test_array_after_removal_raises(mesh):
         pos[0] = 1.0
     # printing still works once the data-block is gone
     assert "DataMesh" in repr(pos)
+
+
+# Geometry
+
+
+def test_geometry_domains(mesh):
+    geo = db.Geometry(mesh)
+    assert (len(geo.point), len(geo.edge), len(geo.face), len(geo.corner)) == (
+        4,
+        4,
+        1,
+        4,
+    )
+    assert len(geo) == 4
+    geo.face["area"] = db.float32([2.0])
+    geo.corner["uv"] = db.vec2(np.zeros((4, 2)))
+    assert mesh.attributes["area"].domain == "FACE"
+    assert mesh.attributes["uv"].data_type == "FLOAT2"
+    assert "area" in geo.face and "area" not in geo.point
+    with pytest.raises(db.NamedAttributeError, match="FACE"):
+        geo.point["area"]
+
+
+def test_geometry_curves(curves):
+    geo = db.Geometry(curves)
+    assert len(geo.curve) == 2 and len(geo) == 7
+    geo.curve["name"] = db.string(["a", "b"])
+    geo.point["w"] = db.float32(np.arange(7))
+    assert list(geo.curve["name"]) == ["a", "b"]
+    np.testing.assert_array_equal(geo["w", db.float32], np.arange(7))
+
+
+def test_geometry_pointcloud(pointcloud):
+    geo = db.Geometry(pointcloud)
+    geo["radius"] = db.float32(np.full(5, 0.1))
+    np.testing.assert_allclose(db.named_attribute(pointcloud, "radius"), 0.1)
+
+
+def test_geometry_position(mesh):
+    geo = db.Geometry(mesh)
+    geo.position[:, 0] = 7.0
+    np.testing.assert_allclose(db.named_attribute(mesh, "position")[:, 0], 7.0)
+    geo.position = np.zeros((4, 3))
+    np.testing.assert_allclose(db.named_attribute(mesh, "position"), 0.0)
+
+
+def test_geometry_store_remove_list(mesh):
+    geo = db.Geometry(mesh)
+    geo.store_named_attribute(np.arange(4), "id", atype="INT")
+    assert "id" in geo.list_attributes(drop_hidden=True)
+    np.testing.assert_array_equal(geo.named_attribute("id"), np.arange(4))
+    del geo.point["id"]
+    assert "id" not in geo.list_attributes()
+    with pytest.raises(TypeError, match="Only objects can be evaluated"):
+        geo.named_attribute("position", evaluate=True)
+
+
+def test_geometry_shared_by_objects(mesh):
+    a = bpy.data.objects.new("A", mesh)
+    b = bpy.data.objects.new("B", mesh)
+    db.Geometry(mesh).point["w"] = db.float32(np.ones(4))
+    np.testing.assert_allclose(db.named_attribute(a, "w"), 1.0)
+    np.testing.assert_allclose(db.named_attribute(b, "w"), 1.0)
+
+
+def test_geometry_of_object_data():
+    bob = db.create_bob(np.random.rand(3, 3))
+    geo = db.Geometry(bob.data)
+    geo.point["w"] = db.float32([1.0, 2.0, 3.0])
+    np.testing.assert_allclose(bob["w"], [1, 2, 3])
+
+
+def test_geometry_grease_pencil_layer():
+    obj = db.create_grease_pencil_object({"Lines": (np.zeros((3, 3)), [3])})
+    gp = cast(bpy.types.GreasePencil, obj.data)
+    geo = db.Geometry(gp)
+    geo.layer["opacity_scale"] = db.float32([0.5])
+    assert gp.attributes["opacity_scale"].domain == "LAYER"
+
+
+def test_geometry_rejects_objects():
+    obj = db.create_object(np.zeros((2, 3)))
+    with pytest.raises(TypeError, match="Use BlenderObject"):
+        db.Geometry(cast(Any, obj))
+
+
+def test_geometry_repr(mesh):
+    assert repr(db.Geometry(mesh)) == "<Geometry Mesh 'DataMesh'>"
+    assert repr(db.Geometry(mesh).point) == "<AttributeDomainView POINT of 'DataMesh'>"

@@ -2,7 +2,7 @@
 title: "Grease pencil and evaluated geometry"
 ---
 
-This guide covers attributes that aren't stored on an object's own data-block: the points and strokes of a grease pencil object, which are on its drawings, and the geometry that an object's modifiers output. It assumes you have read [Attributes](attributes.qmd). The arrays in this guide sync with Blender as [Syncing with Blender](syncing.qmd) describes, except that arrays read from evaluated geometry are read-only copies.
+This guide covers attributes that aren't reached through an object's own data-block: the points and strokes of a grease pencil object, which are on its drawings, geometry that has no object, and the geometry that an object's modifiers output. It assumes you have read [Attributes](attributes.qmd). The arrays in this guide sync with Blender as [Syncing with Blender](syncing.qmd) describes, except that arrays read from evaluated geometry are read-only copies.
 
 ## Grease pencil
 
@@ -62,6 +62,33 @@ list(gp.drawings)
 `gp.drawings["Lines"]` is the drawing of the layer `"Lines"` shown on the scene's current frame. When the layer has more than one keyframe, `gp.drawings["Lines", 12]` is the drawing shown at frame 12, which is the drawing of the last keyframe at or before frame 12. Iterating over `bob.drawings` gives the layers that show a drawing on the current frame.
 
 A drawing, and the arrays read from it, keep writing to the same layer and keyframe when the scene's frame changes or you add keyframes. They raise a [`LinkedObjectError`](`databpy.LinkedObjectError`) once the layer is removed or renamed, or the keyframe is removed or moved to another frame. databpy finds the keyframe by its frame number, so if you move another keyframe onto that frame, the drawing of the moved keyframe is used instead. Keyframes copied with `instance_drawing=True` share one drawing, so a change to either one changes both.
+
+## Geometry without an object
+
+A mesh, curves or point cloud data-block can be built and given attributes before any object uses it. [`create_mesh`](`databpy.create_mesh`), [`create_curves`](`databpy.create_curves`) and [`create_pointcloud`](`databpy.create_pointcloud`) create the data-block alone, and [`Geometry`](`databpy.Geometry`) reads and writes its attributes with the same domain views, typed arrays and `position` as a `BlenderObject`:
+
+```{python}
+import bpy
+import databpy as db
+import numpy as np
+
+curves = db.create_curves(np.random.rand(7, 3), [3, 4], name="Tracks")
+geo = db.Geometry(curves)
+geo.curve["track_id"] = db.int32([10, 20])
+geo.point["speed"] = db.float32(np.linspace(0, 1, 7))
+geo.position[:, 2] = 0.0
+geo.curve["track_id"]
+```
+
+This suits code that replaces the geometry of an object that already exists, which keeps the object's modifiers, materials and custom properties:
+
+```{python}
+obj = db.create_curves_object(name="Live Tracks")
+obj.data = curves
+db.BlenderObject(obj).curve["track_id"]
+```
+
+The functional API takes a data-block wherever it takes an object, as `db.store_named_attribute(mesh, values, "name")` or `db.named_attribute(curves, "speed")`. Modifiers belong to objects, so `evaluate=True` raises a `TypeError` for a data-block. Arrays read from a data-block write back to it, and raise a [`LinkedObjectError`](`databpy.LinkedObjectError`) once it is removed.
 
 ## Evaluated geometry
 

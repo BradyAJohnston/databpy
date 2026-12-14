@@ -126,6 +126,7 @@ quartodoc:
         - create_curves
         - create_pointcloud
         - evaluate_object
+        - Geometry
         - GeometrySet
         - BlenderObject
         - AttributeDomainView
