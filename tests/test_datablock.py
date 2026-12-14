@@ -1,4 +1,5 @@
-"""Attributes of data-blocks without an object, through the functional API."""
+"""Attributes of data-blocks without an object: the functional API given a data-block,
+and the `create_mesh` / `create_curves` / `create_pointcloud` constructors."""
 
 from typing import Any, cast
 
@@ -11,24 +12,73 @@ import databpy as db
 
 @pytest.fixture
 def mesh():
-    mesh = bpy.data.meshes.new("DataMesh")
-    mesh.from_pydata(np.random.rand(4, 3).tolist(), [], [[0, 1, 2, 3]])
-    return mesh
+    return db.create_mesh(np.random.rand(4, 3), faces=[[0, 1, 2, 3]], name="DataMesh")
 
 
 @pytest.fixture
 def curves():
-    curves = bpy.data.hair_curves.new("DataCurves")
-    curves.add_curves([3, 4])
-    db.store_named_attribute(curves, np.random.rand(7, 3), "position")
-    return curves
+    return db.create_curves(np.random.rand(7, 3), [3, 4], name="DataCurves")
 
 
 @pytest.fixture
 def pointcloud():
-    pointcloud = bpy.data.pointclouds.new("DataPoints")
-    pointcloud.resize(5)
-    return pointcloud
+    return db.create_pointcloud(np.random.rand(5, 3), name="DataPoints")
+
+
+# constructors
+
+
+def test_create_mesh(mesh):
+    assert isinstance(mesh, bpy.types.Mesh)
+    assert mesh.users == 0
+    assert (len(mesh.vertices), len(mesh.edges), len(mesh.polygons)) == (4, 4, 1)
+    assert mesh.name not in bpy.data.objects
+
+
+def test_create_mesh_matches_object():
+    verts = np.random.rand(4, 3)
+    obj = db.create_mesh_object(verts, faces=[[0, 1, 2, 3]], name="WithObject")
+    mesh = db.create_mesh(verts, faces=[[0, 1, 2, 3]], name="WithoutObject")
+    assert db.list_attributes(obj) == db.list_attributes(mesh)
+    np.testing.assert_allclose(
+        db.named_attribute(obj, "position"), db.named_attribute(mesh, "position")
+    )
+
+
+def test_create_curves(curves):
+    assert isinstance(curves, bpy.types.Curves)
+    assert curves.users == 0
+    assert [c.points_length for c in curves.curves] == [3, 4]
+    assert db.named_attribute(curves, "position").shape == (7, 3)
+
+
+def test_create_curves_empty():
+    assert len(db.create_curves().curves) == 0
+    # adding no curves crashes Blender, so empty sizes must not reach `add_curves`
+    assert len(db.create_curves(np.zeros((0, 3)), []).curves) == 0
+
+
+def test_create_curves_mismatch_creates_nothing():
+    n_curves, n_objects = len(bpy.data.hair_curves), len(bpy.data.objects)
+    with pytest.raises(ValueError, match="must equal"):
+        db.create_curves(np.zeros((4, 3)), [3, 2])
+    with pytest.raises(ValueError, match="must equal"):
+        db.create_curves_object(np.zeros((4, 3)), [3, 2])
+    assert len(bpy.data.hair_curves) == n_curves
+    assert len(bpy.data.objects) == n_objects
+
+
+def test_create_pointcloud(pointcloud):
+    assert isinstance(pointcloud, bpy.types.PointCloud)
+    assert len(pointcloud.points) == 5
+    assert len(db.create_pointcloud().points) == 0
+    assert len(db.create_pointcloud(np.zeros((0, 3))).points) == 0
+
+
+def test_swap_into_existing_object(mesh):
+    obj = db.create_object(np.zeros((2, 3)), name="Existing")
+    obj.data = mesh
+    assert len(db.BlenderObject(obj)) == 4
 
 
 # the functional API given a data-block

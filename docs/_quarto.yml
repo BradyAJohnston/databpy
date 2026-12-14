@@ -122,6 +122,9 @@ quartodoc:
         - create_grease_pencil_object
         - create_pointcloud_object
         - create_bob
+        - create_mesh
+        - create_curves
+        - create_pointcloud
         - evaluate_object
         - GeometrySet
         - BlenderObject
