@@ -1,7 +1,7 @@
 import itertools
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, cast, overload
+from typing import TYPE_CHECKING, Any, cast, overload
 from uuid import uuid1
 
 import bpy
@@ -707,20 +707,19 @@ class _AttributeAccess:
     Attribute access shared by `BlenderObjectAttribute`, which reads and writes the
     attributes of an object's data, and `Geometry`, which wraps a data-block itself.
 
-    Subclasses give the `data` data-block, and the `_attribute_owner` that
-    attributes are read from and written to: the object, or the data-block.
+    Subclasses give the `data` data-block, its `name`, and the `_attribute_owner`
+    that attributes are read from and written to: the object, or the data-block.
     """
 
-    def _attribute_owner(self) -> "Object | AttributeDataBlock":
-        raise NotImplementedError
+    if TYPE_CHECKING:  # each subclass defines these
 
-    @property
-    def data(self) -> Any:
-        raise NotImplementedError
+        def _attribute_owner(self) -> "Object | AttributeDataBlock": ...
 
-    @property
-    def name(self) -> str:
-        raise NotImplementedError
+        @property
+        def data(self) -> Any: ...
+
+        @property
+        def name(self) -> str: ...
 
     def store_named_attribute(
         self,
